@@ -19,6 +19,11 @@ const EditState = ctx_mod.EditState;
 /// The text a field edits, kept by the app. Its bytes are on the C heap,
 /// as long as they grow: `deinit` frees them.
 pub const TextBuffer = struct {
+    pub const Observer = struct {
+        context: *anyopaque,
+        changed: *const fn (*anyopaque, usize, usize, usize) void,
+    };
+
     buf: std.ArrayList(u8) = .empty,
     /// UTF-8 byte offset for the next frame, clamped to a scalar boundary.
     want_caret: ?usize = null,
@@ -29,6 +34,8 @@ pub const TextBuffer = struct {
     last_id: u64 = 0,
     /// Asked to take the keyboard (`focus`): its field does, next frame.
     want_focus: bool = false,
+    /// Observes successful mutations through `replace`, in byte offsets.
+    observer: ?Observer = null,
     const gpa = std.heap.c_allocator;
 
     pub fn deinit(b: *TextBuffer) void {
@@ -74,7 +81,9 @@ pub const TextBuffer = struct {
     /// Replaces bytes [from, to) with `s`; returns the bytes inserted:
     /// all of them, or none (and nothing changes) when memory runs out.
     pub fn replace(b: *TextBuffer, from: usize, to: usize, s: []const u8) usize {
+        const changed = b.observer != null and !std.mem.eql(u8, b.text()[from..to], s);
         b.buf.replaceRange(gpa, from, to - from, s) catch return 0;
+        if (changed) b.observer.?.changed(b.observer.?.context, from, to, s.len);
         return s.len;
     }
 };
@@ -96,11 +105,17 @@ const prevWord = textedit.prevWord;
 const nextWord = textedit.nextWord;
 
 pub const Options = struct {
+    pub const Highlights = struct {
+        context: *anyopaque,
+        spans: *const fn (*anyopaque, std.mem.Allocator) []const types.Span,
+    };
+
     placeholder: []const u8 = "",
     width: types.Length = .{ .px = 240 },
     size: f32 = 14,
     weight: types.Weight = .regular,
     mono: bool = false,
+    family: ?[]const u8 = null,
     /// Shows bullets instead of the text, and keeps it off the clipboard.
     password: bool = false,
     /// Text that would follow what is typed, drawn faintly after it, as a
@@ -114,6 +129,10 @@ pub const Options = struct {
     /// The selection's fill (the accent at .28 when null) and the caret's
     /// color (the accent).
     selection_color: ?types.Color = null,
+    /// Keep a multiline programmatic selection visible while a search field has focus.
+    show_inactive_selection: bool = false,
+    /// A multiline background for byte ranges, resolved after input is applied.
+    highlights: ?Highlights = null,
     caret_color: ?types.Color = null,
     /// The caret's shape; the default is a 1.5-point hairline.
     caret: Caret = .{},
@@ -310,7 +329,7 @@ const bullets = "•••••••••••••••••••••
 
 pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
     const th = c.theme;
-    const style: types.TextStyle = .{ .size = opts.size, .weight = opts.weight, .line_height = opts.line_height, .mono = opts.mono };
+    const style: types.TextStyle = .{ .size = opts.size, .weight = opts.weight, .line_height = opts.line_height, .mono = opts.mono, .family = opts.family };
     const pad_x: f32 = if (opts.bare) 0 else 10;
     const pad_y: f32 = if (opts.bare) 2 else 7;
     const multi = opts.multiline and !opts.password;
@@ -474,8 +493,10 @@ pub fn textField(c: *Context, buffer: *TextBuffer, opts: Options) Result {
         c.node(i).style.height = .{ .px = view_h + 2 * pad_y };
         // Past its most lines it scrolls: the wheel's, and a scrollbar.
         c.node(i).style.scroll = lines.len > opts.max_lines;
-        const follow = result.changed or e.caret != caret_before[0] or e.anchor != caret_before[1] or s.len != caret_before[2];
-        const d = lines_mod.draw(c, s, e, style, lines, view_h, focused, follow, result.vim_normal, caret_shown, opts.placeholder, opts.placeholder_color orelse th.muted, opts.suggestion, opts.caret, opts.caret_color orelse th.accent);
+        const moved = result.changed or e.caret != caret_before[0] or e.anchor != caret_before[1] or s.len != caret_before[2];
+        const follow = (focused and moved) or (opts.show_inactive_selection and requested);
+        const highlights = if (opts.highlights) |source| source.spans(source.context, c.alloc()) else &.{};
+        const d = lines_mod.draw(c, s, e, style, lines, view_h, focused, follow, focused or opts.show_inactive_selection, result.vim_normal, caret_shown, opts.placeholder, opts.placeholder_color orelse th.muted, opts.suggestion, opts.caret, opts.caret_color orelse th.accent, highlights);
         c.scroll.put(c.gpa, it.id, e.scroll_y) catch {};
         result.line = d.line;
         result.lines = d.lines;

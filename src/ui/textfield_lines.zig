@@ -111,13 +111,13 @@ pub const Drawn = struct {
 /// over a spacer as tall as the lines): selection, text, composition and
 /// caret. When `follow` (the caret moved, the text changed), scrolled to
 /// keep the caret in view within `view_h`; else where the wheel left it.
-pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, focused: bool, follow: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color) Drawn {
+pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, lines: []const Line, view_h: f32, focused: bool, follow: bool, show_selection: bool, block: bool, caret_shown: bool, placeholder: []const u8, placeholder_color: types.Color, suggestion: []const u8, caret: Caret, caret_color: types.Color, highlights: []const types.Span) Drawn {
     const th = c.theme;
     const lh = c.text.lineHeight(style);
     const k = lineOf(lines, e.caret);
     const cx = caretX(c, s, style, lines[k], e.caret);
     const cy = @as(f32, @floatFromInt(k)) * lh;
-    if (focused and follow) {
+    if (follow) {
         if (cy - e.scroll_y < 0) e.scroll_y = cy;
         if (cy + lh - e.scroll_y > view_h) e.scroll_y = cy + lh - view_h;
     }
@@ -129,7 +129,14 @@ pub fn draw(c: *Context, s: []const u8, e: *EditState, style: types.TextStyle, l
     for (lines, 0..) |l, row| {
         const y = @as(f32, @floatFromInt(row)) * lh;
         if (y + lh < e.scroll_y or y > e.scroll_y + view_h) continue;
-        if (focused and hi > lo and hi >= l.start and lo <= l.stop) {
+        for (highlights) |span| {
+            const background = span.background orelse continue;
+            if (span.end <= l.start or span.start >= l.end) continue;
+            const x0 = caretX(c, s, style, l, @max(span.start, l.start));
+            const x1 = caretX(c, s, style, l, @min(span.end, l.end));
+            if (x1 > x0) _ = c.leaf(.{ .absolute = true, .width = .{ .px = x1 - x0 }, .height = .{ .px = lh }, .radius = 2, .background = background, .offset = .{ .x = x0, .y = y } }, .none, null);
+        }
+        if (show_selection and hi > lo and hi >= l.start and lo <= l.stop) {
             const x0 = caretX(c, s, style, l, @max(lo, l.start));
             // A selection across the line's end covers a space's width past it.
             const past: f32 = if (hi > l.stop or (hi == l.stop and l.stop < s.len)) 4 else 0;
